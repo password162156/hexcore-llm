@@ -112,7 +112,7 @@ jobs:
           python -m pip install build
           python -m build --sdist -o /tmp/dist
           python -m venv /tmp/sdist_venv
-          /tmp/sdist_venv/bin/pip install /tmp/dist/hexcore-*.tar.gz
+          /tmp/sdist_venv/bin/pip install /tmp/dist/hexcore_llm-*.tar.gz
           # Run from /tmp, not the repo -- proves the installed package
           # doesn't secretly depend on files still sitting in the
           # checkout (which a real end user installing from PyPI
