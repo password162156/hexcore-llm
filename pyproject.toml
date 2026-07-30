@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68", "wheel", "pybind11>=2.11"]
+build-backend = "setuptools.build_meta"
+
+# Deliberately no [project] table here: this package's ext_modules list
+# is built conditionally in setup.py (host extension always, CUDA
+# extension only if torch+CUDA is detected or --with-cuda is passed),
+# which pyproject.toml's static declarative [project] table can't
+# express. Duplicating name/version/etc. in both files risks them
+# drifting out of sync and setuptools warning about conflicting
+# metadata sources -- so all of that lives in setup.py's setup() call
+# only. This file's sole job is satisfying PEP 517/518: declaring the
+# build backend and, critically, that pybind11 must be installed in
+# pip's ISOLATED build environment before setup.py's top-level
+# `import pybind11` runs. Without this file, `pip install .` in a
+# clean environment fails immediately at that import with no chance to
+# install pybind11 first.

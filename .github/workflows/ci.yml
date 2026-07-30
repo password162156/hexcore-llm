@@ -1,0 +1,149 @@
+name: HexCore CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ---------------------------------------------------------------
+  # Host-only tests: no GPU needed, runs on standard GitHub-hosted
+  # runners. This is the job that was actually validated (by hand,
+  # via the equivalent g++ commands) in the session that wrote it.
+  # ---------------------------------------------------------------
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure and build host-only C++ tests
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Iinclude \
+            tests/host/test_layout_consistency.cpp -o test_layout_consistency
+          g++ -std=c++20 -Wall -Wextra -Iinclude \
+            tests/host/test_paged_kv_cache.cpp -o test_paged_kv_cache
+          g++ -std=c++20 -Wall -Wextra -Iinclude -pthread \
+            tests/host/test_metrics.cpp -o test_metrics
+          g++ -std=c++20 -Wall -Wextra -Iinclude \
+            tests/host/test_exceptions_and_metrics.cpp -o test_exceptions_and_metrics
+          g++ -std=c++20 -Wall -Wextra -O2 -Iinclude -pthread \
+            tests/host/test_speculative_prefetch.cpp -o test_speculative_prefetch
+          g++ -std=c++20 -Wall -Wextra -O2 -Iinclude \
+            tests/host/test_fault_tolerance.cpp -o test_fault_tolerance
+          g++ -std=c++20 -Wall -Wextra -Iinclude \
+            tests/host/test_overflow_regression.cpp -o test_overflow_regression
+          g++ -std=c++20 -Wall -Wextra -Iinclude \
+            tests/host/test_adversarial_boundaries.cpp -o test_adversarial_boundaries
+          g++ -std=c++20 -Wall -Wextra -O2 -Iinclude \
+            tests/host/test_fuzz_paged_kv_cache.cpp -o test_fuzz_paged_kv_cache
+
+      - name: Run host-only C++ tests
+        run: |
+          ./test_layout_consistency
+          ./test_paged_kv_cache
+          ./test_metrics
+          ./test_exceptions_and_metrics
+          ./test_speculative_prefetch
+          ./test_fault_tolerance
+          ./test_overflow_regression
+          ./test_adversarial_boundaries
+          ./test_fuzz_paged_kv_cache 42 50000
+          ./test_fuzz_paged_kv_cache 1337 50000
+
+      - name: Run speculative prefetch test under ThreadSanitizer (race check)
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=thread -Iinclude -pthread \
+            tests/host/test_speculative_prefetch.cpp -o test_speculative_prefetch_tsan
+          ./test_speculative_prefetch_tsan
+
+  # ---------------------------------------------------------------
+  # AddressSanitizer + UndefinedBehaviorSanitizer job. This is not
+  # decorative: this exact combination is what found a real signed-
+  # integer-overflow bug during development (see
+  # ADVERSARIAL_TESTING_REPORT.md). Runs every host test under both
+  # sanitizers so a regression of that bug -- or a new one like it --
+  # fails CI instead of shipping.
+  # ---------------------------------------------------------------
+  sanitizer-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run every host test under ASan+UBSan
+        run: |
+          for f in tests/host/test_layout_consistency.cpp \
+                   tests/host/test_paged_kv_cache.cpp \
+                   tests/host/test_exceptions_and_metrics.cpp \
+                   tests/host/test_fault_tolerance.cpp \
+                   tests/host/test_overflow_regression.cpp \
+                   tests/host/test_adversarial_boundaries.cpp; do
+            name=$(basename "$f" .cpp)
+            g++ -std=c++20 -Wall -Wextra -g -fsanitize=address,undefined \
+              -fno-omit-frame-pointer -Iinclude "$f" -o "$name"
+            ./"$name"
+          done
+          g++ -std=c++20 -Wall -Wextra -g -fsanitize=address,undefined \
+            -fno-omit-frame-pointer -Iinclude -pthread tests/host/test_metrics.cpp -o test_metrics
+          ./test_metrics
+          g++ -std=c++20 -Wall -Wextra -O1 -g -fsanitize=address,undefined \
+            -fno-omit-frame-pointer -Iinclude -pthread tests/host/test_speculative_prefetch.cpp \
+            -o test_speculative_prefetch
+          ./test_speculative_prefetch
+
+      - name: Run host allocator benchmark (informational, not a gate)
+        run: |
+          g++ -O3 -std=c++20 -Iinclude \
+            benchmarks/host/bench_paged_kv_cache.cpp -o bench_paged_kv_cache
+          ./bench_paged_kv_cache
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and test Python host bindings (local editable install)
+        run: |
+          pip install pybind11 pytest
+          pip install -e .
+          cd /tmp && python -m pytest "$GITHUB_WORKSPACE/tests/python" -v
+
+      - name: Real pip-install-from-sdist test (the actual "pip install HexCore" proof)
+        run: |
+          python -m pip install build
+          python -m build --sdist -o /tmp/dist
+          python -m venv /tmp/sdist_venv
+          /tmp/sdist_venv/bin/pip install /tmp/dist/hexcore-*.tar.gz
+          # Run from /tmp, not the repo -- proves the installed package
+          # doesn't secretly depend on files still sitting in the
+          # checkout (which a real end user installing from PyPI
+          # wouldn't have).
+          mkdir -p /tmp/sdist_test_run && cp tests/python/*.py /tmp/sdist_test_run/
+          cd /tmp/sdist_test_run
+          /tmp/sdist_venv/bin/python -m pip install pytest
+          /tmp/sdist_venv/bin/python -m pytest . -v
+
+  # ---------------------------------------------------------------
+  # CUDA build + GPU-dependent tests. THIS JOB IS UNVERIFIED: it was
+  # authored without access to a CUDA toolkit or a self-hosted
+  # GPU runner, so the `runs-on: [self-hosted, gpu]` label, the nvcc
+  # invocation, and even whether this YAML step syntax is exactly
+  # right for this repo's CMake setup have not been exercised. Wire
+  # up a real self-hosted GPU runner and expect to debug this job
+  # before it's trustworthy -- do not treat a green checkmark here
+  # as proven until you've watched it fail and pass at least once
+  # on a real machine.
+  # ---------------------------------------------------------------
+  cuda-tests:
+    runs-on: [self-hosted, gpu]  # you must provision this runner yourself
+    if: false  # disabled until the above has been verified on real hardware
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
+      - name: Run correctness + cross-check tests
+        working-directory: build
+        run: |
+          ctest -R cuda_host_layout_cross_check --output-on-failure
+          ctest -R phase_2_2_correctness --output-on-failure

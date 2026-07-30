@@ -1,0 +1,18 @@
+# Without this file, `python -m build --sdist` (and therefore a real
+# `pip install HexCore` that falls back to a source build because no
+# prebuilt wheel matches the user's platform) would silently produce a
+# tarball containing ONLY .py files -- setuptools' default sdist
+# inclusion rules don't know about include/*.hpp, src/*.cu, or the
+# pybind11 bindings.cpp otherwise. Without these lines, the extension
+# would fail to compile on the end user's machine with a confusing
+# "file not found: hexcore/host/kv_cache_config.hpp" error, since the
+# header simply wasn't in the tarball they downloaded.
+include LICENSE NOTICE README.md pyproject.toml
+recursive-include include *.hpp *.cuh *.h
+recursive-include src *.cu *.cpp *.h
+recursive-include hexcore *.cpp *.hpp *.md
+prune tests
+prune fuzz
+prune corpus
+prune benchmarks
+prune .github
